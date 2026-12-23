@@ -21,6 +21,20 @@ func (s *Server) prepareFlatTurn(scope, lane string, messages []core.CoreMessage
 }
 
 func (s *Server) prepareFlatTurnTimed(timing *requestTiming, scope, lane string, messages []core.CoreMessage) *preparedTurn {
+	return s.prepareFlatTurnTimedMode(timing, scope, lane, messages, true)
+}
+
+// prepareFlatTurnCachedTimed skips the full diagnostic compareUnits scan; the
+// raw prefix was already verified unchanged by the prefix cache.
+func (s *Server) prepareFlatTurnCachedTimed(timing *requestTiming, scope, lane string, messages []core.CoreMessage) *preparedTurn {
+	return s.prepareFlatTurnTimedMode(timing, scope, lane, messages, false)
+}
+
+func (s *Server) prepareFlatTurnCached(scope, lane string, messages []core.CoreMessage) *preparedTurn {
+	return s.prepareFlatTurnTimedMode(nil, scope, lane, messages, false)
+}
+
+func (s *Server) prepareFlatTurnTimedMode(timing *requestTiming, scope, lane string, messages []core.CoreMessage, compare bool) *preparedTurn {
 	if s.flatStore == nil {
 		return nil
 	}
@@ -47,7 +61,9 @@ func (s *Server) prepareFlatTurnTimed(timing *requestTiming, scope, lane string,
 	}
 	turn := s.flatTurnFromSession(scope, lane, clean, 0, session, nil)
 	s.retainTurn(turn)
-	s.compareUnits(scope, session)
+	if compare {
+		s.compareUnits(scope, session)
+	}
 	// The entry log reports the sum of every source unit's cached token count.
 	s.logf("[flat] scope=%s source=%d messages=%d source_tokens=%d tokens=%d max_request_bytes=%d blocks=%d covered=%d",
 		scope, len(turn.Source), len(turn.Messages), turn.SourceTokens, turn.SourceTokens, maxRequestBytes, turn.MatchedBlocks, turn.CoveredMessages)

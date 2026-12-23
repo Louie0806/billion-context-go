@@ -674,28 +674,75 @@ var (
 	}
 )
 
-// OpenAIToCore converts a chat completions body into core messages.
-func OpenAIToCore(body *OpenAIRequestBody) Flat {
-	msgs := []BiliMessage{}
-	systemParts := []string{}
-	clusters := &clusterCounter{counts: map[string]int{}}
-	toolNames := map[string]string{}
-	if body == nil {
-		return Flat{Msgs: msgs, SystemText: ""}
+// CoreConverter converts OpenAI chat messages to core messages while retaining
+// the state needed to convert a later suffix of the same history.
+type CoreConverter struct {
+	systemParts []string
+	clusters    *clusterCounter
+	toolNames   map[string]string
+	coreCount   int
+}
+
+// NewCoreConverter returns a converter with empty cluster and tool-name state.
+func NewCoreConverter() *CoreConverter {
+	return &CoreConverter{
+		clusters:  &clusterCounter{counts: map[string]int{}},
+		toolNames: map[string]string{},
 	}
-	for wireIndex, message := range body.Messages {
+}
+
+// Clone returns an independent copy of the converter state.
+func (c *CoreConverter) Clone() *CoreConverter {
+	if c == nil {
+		return NewCoreConverter()
+	}
+	clone := &CoreConverter{
+		systemParts: append([]string(nil), c.systemParts...),
+		clusters:    &clusterCounter{counts: make(map[string]int, len(c.clusters.counts))},
+		toolNames:   make(map[string]string, len(c.toolNames)),
+		coreCount:   c.coreCount,
+	}
+	for id, count := range c.clusters.counts {
+		clone.clusters.counts[id] = count
+	}
+	for id, name := range c.toolNames {
+		clone.toolNames[id] = name
+	}
+	return clone
+}
+
+// SystemText returns the hoisted leading system prompt text.
+func (c *CoreConverter) SystemText() string {
+	if c == nil {
+		return ""
+	}
+	return strings.Join(c.systemParts, blankLine)
+}
+
+// ConvertRange converts body.Messages[start:] using the converter's retained
+// state from earlier messages. WireIndex values are absolute message indexes.
+func (c *CoreConverter) ConvertRange(body *OpenAIRequestBody, start int) []BiliMessage {
+	msgs := []BiliMessage{}
+	if body == nil || start >= len(body.Messages) {
+		return msgs
+	}
+	if start < 0 {
+		start = 0
+	}
+	for wireIndex := start; wireIndex < len(body.Messages); wireIndex++ {
+		message := body.Messages[wireIndex]
 		before := len(msgs)
 		switch message.Role {
 		case "system", "developer":
 			text := stringContent(message.Content)
-			if len(msgs) == 0 {
-				systemParts = append(systemParts, text)
+			if c.coreCount+len(msgs) == 0 {
+				c.systemParts = append(c.systemParts, text)
 				break
 			}
 			msg := newBiliMessage(core.RoleSystem, core.ContentText, text)
 			msg.OriginalRole = message.Role
 			noteOpenAIContentMedia(&msg, message.Content)
-			msg.ID = clusters.next(wire.MessageIdentity(msg))
+			msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 			msgs = append(msgs, msg)
 		case "user":
 			if !message.Content.IsArray {
@@ -704,7 +751,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 					text = message.Content.Str
 				}
 				msg := newBiliMessage(core.RoleUser, core.ContentText, text)
-				msg.ID = clusters.next(wire.MessageIdentity(msg))
+				msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 				msgs = append(msgs, msg)
 				break
 			}
@@ -715,7 +762,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 				if part.StringValue != nil {
 					text := *part.StringValue
 					msg := newBiliMessage(core.RoleUser, core.ContentText, text)
-					msg.ID = clusters.next(wire.MessageIdentity(msg))
+					msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 					msgs = append(msgs, msg)
 					lastTextIndex = len(msgs) - 1
 					sawText = true
@@ -724,7 +771,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 				if part.Type == "text" && part.Text != nil {
 					text := *part.Text
 					msg := newBiliMessage(core.RoleUser, core.ContentText, text)
-					msg.ID = clusters.next(wire.MessageIdentity(msg))
+					msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 					msgs = append(msgs, msg)
 					lastTextIndex = len(msgs) - 1
 					sawText = true
@@ -745,7 +792,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 						msg.ImageMediaType = mediaType
 						msg.ImageBase64 = base64
 					}
-					msg.ID = clusters.next(wire.MessageIdentity(msg))
+					msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 					msgs = append(msgs, msg)
 					continue
 				}
@@ -775,7 +822,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 						msgs[hostIndex].HasImage = true
 					}
 					noteOpenAIOpaqueParts(&msgs[hostIndex], leadingOpaque)
-					msgs[hostIndex].ID = clusters.next(wire.MessageIdentity(msgs[hostIndex]))
+					msgs[hostIndex].ID = c.clusters.next(wire.MessageIdentity(msgs[hostIndex]))
 					existing := msgs[hostIndex].RawOpenaiContentParts
 					combined := make([]jsonkit.RawMessage, 0, len(leadingOpaque)+len(existing))
 					for _, part := range leadingOpaque {
@@ -788,7 +835,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 					msg.HasImage = hasOpaqueImages
 					msg.RawOpenaiContentParts = rawParts(leadingOpaque)
 					noteOpenAIOpaqueParts(&msg, leadingOpaque)
-					msg.ID = clusters.next(wire.MessageIdentity(msg))
+					msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 					msgs = append(msgs, msg)
 				}
 			}
@@ -808,13 +855,13 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 			blankEcho := fieldPresent && reasoning == ""
 			if reasoning != "" {
 				msg := newBiliMessage(core.RoleAssistant, core.ContentReasoning, reasoning)
-				msg.ID = clusters.next(wire.MessageIdentity(msg))
+				msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 				msg.ReasoningContent = reasoning
 				msgs = append(msgs, msg)
 			}
 			if text != "" {
 				msg := newBiliMessage(core.RoleAssistant, core.ContentText, text)
-				msg.ID = clusters.next(wire.MessageIdentity(msg))
+				msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 				msg.ReasoningPresent = blankEcho
 				msgs = append(msgs, msg)
 			}
@@ -827,9 +874,9 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 				if call.ID != "" {
 					id := call.ID
 					msg.ToolCallID = &id
-					toolNames[id] = toolName
+					c.toolNames[id] = toolName
 				}
-				msg.ID = clusters.next(wire.MessageIdentity(msg))
+				msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 				// Every split tool-call message remembers that its original
 				// assistant turn carried reasoning. A tool unit that lost the
 				// reasoning unit (or was split from it) renders an empty
@@ -841,7 +888,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 			text := stringContent(message.Content)
 			name := message.Name
 			if name == "" {
-				name = toolNames[message.ToolCallID]
+				name = c.toolNames[message.ToolCallID]
 			}
 			msg := newBiliMessage(core.RoleTool, core.ContentToolResult, text)
 			msg.ContentParts = openAIContentParts(message.Content)
@@ -851,7 +898,7 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 				msg.ToolName = &name
 			}
 			noteOpenAIContentMedia(&msg, message.Content)
-			msg.ID = clusters.next(wire.MessageIdentity(msg))
+			msg.ID = c.clusters.next(wire.MessageIdentity(msg))
 			msgs = append(msgs, msg)
 		}
 		for k := before; k < len(msgs); k++ {
@@ -859,7 +906,15 @@ func OpenAIToCore(body *OpenAIRequestBody) Flat {
 			msgs[k].WireIndex = &index
 		}
 	}
-	return Flat{Msgs: msgs, SystemText: strings.Join(systemParts, blankLine)}
+	c.coreCount += len(msgs)
+	return msgs
+}
+
+// OpenAIToCore converts a chat completions body into core messages.
+func OpenAIToCore(body *OpenAIRequestBody) Flat {
+	converter := NewCoreConverter()
+	msgs := converter.ConvertRange(body, 0)
+	return Flat{Msgs: msgs, SystemText: converter.SystemText()}
 }
 
 type pendingAssistant struct {

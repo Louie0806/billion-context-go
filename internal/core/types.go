@@ -59,9 +59,13 @@ type CoreMessage struct {
 	ID          string             `json:"id"`
 	Role        MessageRole        `json:"role"`
 	ContentType MessageContentType `json:"contentType"`
-	Text        *string            `json:"text,omitempty"`
-	ToolName    *string            `json:"toolName,omitempty"`
-	ToolCallID  *string            `json:"toolCallId,omitempty"`
+	// WireDigest fingerprints the raw wire message bytes this core message
+	// came from; it is zero when unavailable and is used only for in-process
+	// prefix/unit caches.
+	WireDigest [2]uint64 `json:"-"`
+	Text       *string   `json:"text,omitempty"`
+	ToolName   *string   `json:"toolName,omitempty"`
+	ToolCallID *string   `json:"toolCallId,omitempty"`
 	// CanonicalArgs caches the canonical JSON rendering of a tool call's
 	// arguments; wire decoders fill it so identity hashing never parses the
 	// arguments a second time.

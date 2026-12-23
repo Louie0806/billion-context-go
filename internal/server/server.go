@@ -118,6 +118,9 @@ type Server struct {
 	// the first unit the next request no longer matches.
 	unitMu    sync.Mutex
 	unitTrail map[string]*unitTrail
+	// prefixCache retains parsed core prefixes for the five most recently
+	// used scopes so unchanged history is not converted again each turn.
+	prefixCache *prefixCache
 	// acpMu guards the per-conversation ACP locks: an ACP call processing a
 	// context is a write lock for it, and acpBusy feeds the console.
 	acpMu        sync.Mutex
@@ -214,6 +217,7 @@ func New(opts Options) (*Server, error) {
 		dumpPath:                 strings.TrimSpace(os.Getenv("BILI_DUMP_FILE")),
 		stats:                    newStatsCounters(opts.Stats),
 		statsStore:               opts.StatsStore,
+		prefixCache:              newPrefixCache(),
 	}
 	server.agentMode.Store(opts.AgentMode)
 	server.agentRetentionNS.Store(int64(agentRetention))

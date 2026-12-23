@@ -45,12 +45,7 @@ func unitMessageTokens(message core.CoreMessage, billing string, imageCap int) i
 func unitTokensForSource(source []core.CoreMessage, table unit.Table, billing string, imageCap int) []int {
 	tokens := make([]int, table.Len())
 	for unitIndex := 0; unitIndex < table.Len(); unitIndex++ {
-		for _, at := range table.Messages(unitIndex) {
-			if at < 0 || at >= len(source) {
-				continue
-			}
-			tokens[unitIndex] += unitMessageTokens(source[at], billing, imageCap)
-		}
+		tokens[unitIndex] = cachedUnitTokens(source, table, unitIndex, billing, imageCap)
 	}
 	return tokens
 }

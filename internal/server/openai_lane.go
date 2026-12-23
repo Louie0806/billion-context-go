@@ -84,10 +84,21 @@ func (s *Server) ServeOpenAI(w http.ResponseWriter, r *http.Request) {
 	}
 	markParsed(r)
 
-	flat := openai.OpenAIToCore(req)
+	scope := scopeFromRequest(r)
+	conversion := s.convertOpenAIRequest(scope, req)
+	flat := conversion.flat
 	restoreOutputBudget(r, req.Model, rawBody)
 	markCore(r)
-	turn := s.prepareTurnTimed(requestTimingOf(r), scopeFromRequest(r), laneFromRequest(r), flat.Msgs)
+	var turn *preparedTurn
+	if conversion.cacheHit {
+		turn = s.prepareFlatTurnCachedTimed(requestTimingOf(r), scope, laneFromRequest(r), flat.Msgs)
+		s.logf("[prefix] scope=%s hit raw=%d core=%d", scope, len(conversion.rawDigests), len(flat.Msgs))
+	} else {
+		turn = s.prepareTurnTimed(requestTimingOf(r), scope, laneFromRequest(r), flat.Msgs)
+	}
+	if turn != nil && turn.Flat != nil {
+		s.cacheOpenAIRequest(scope, conversion)
+	}
 	markPrepared(r)
 	turn.PluginMode = s.pluginModeFromRequest(r)
 	names := make([]string, 0, len(req.Tools))

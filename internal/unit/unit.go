@@ -383,6 +383,9 @@ type Table struct {
 	UnitOf []int
 	// sources is parallel to IDs: the source message indexes, in order.
 	sources [][]int
+	// keys holds per-unit content cache keys derived from the source wire
+	// digests; zero keys are unavailable.
+	keys [][32]byte
 }
 
 // Len returns the number of units.
@@ -391,6 +394,19 @@ func (t Table) Len() int { return len(t.IDs) }
 // Messages returns the source message indexes of one unit, in occurrence
 // order. The caller must not modify the returned slice.
 func (t Table) Messages(unit int) []int { return t.sources[unit] }
+
+// UnitKey returns the content cache key for one unit, when all its source
+// messages carry wire digests.
+func (t Table) UnitKey(unit int) ([32]byte, bool) {
+	if unit < 0 || unit >= len(t.keys) {
+		return [32]byte{}, false
+	}
+	key := t.keys[unit]
+	if key == ([32]byte{}) {
+		return [32]byte{}, false
+	}
+	return key, true
+}
 
 // BuildTable groups a request into units and hashes each one. Every identity,
 // coverage and fold decision in the flat engine uses this table, so the unit is
@@ -427,6 +443,7 @@ func BuildTableTimed(messages []core.CoreMessage) (Table, BuildTiming, error) {
 		LegacyIDs: make([]string, len(units)),
 		UnitOf:    make([]int, len(messages)),
 		sources:   sources,
+		keys:      make([][32]byte, len(units)),
 	}
 	for i := range table.UnitOf {
 		table.UnitOf[i] = -1
@@ -443,16 +460,33 @@ func BuildTableTimed(messages []core.CoreMessage) (Table, BuildTiming, error) {
 		}
 	}
 	for unit := range units {
+		key, keyOK := unitHashKey(units[unit], sources[unit], messages)
+		if keyOK {
+			table.keys[unit] = key
+			if entry, ok := lookupUnitHash(key); ok {
+				table.IDs[unit] = entry.id
+				table.LegacyIDs[unit] = entry.legacyID
+				for _, at := range sources[unit] {
+					table.UnitOf[at] = unit
+				}
+				continue
+			}
+		}
 		msgs := make([]core.CoreMessage, 0, len(sources[unit]))
 		for _, at := range sources[unit] {
 			msgs = append(msgs, messages[at])
 		}
-		table.IDs[unit] = hashUnitProfiled(units[unit], msgs, &timing)
+		id := hashUnitProfiled(units[unit], msgs, &timing)
 		legacyStart := time.Now()
-		table.LegacyIDs[unit] = legacyHashUnit(units[unit])
+		legacyID := legacyHashUnit(units[unit])
 		timing.LegacyHash += time.Since(legacyStart)
+		table.IDs[unit] = id
+		table.LegacyIDs[unit] = legacyID
 		for _, at := range sources[unit] {
 			table.UnitOf[at] = unit
+		}
+		if keyOK {
+			storeUnitHash(key, unitHashEntry{id: id, legacyID: legacyID})
 		}
 	}
 	timing.Hash = time.Since(hashStart)
