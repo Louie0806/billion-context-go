@@ -12,8 +12,9 @@ import "billioncontext/internal/jsonkit"
 // always replaces the client value; tools replaces it only when non-nil, so a
 // nil slice keeps the client's raw tools; stream is always written and
 // stream_options defaults to include_usage for streaming requests that did not
-// ask for it. HTML characters stay literal and top-level keys are sorted,
-// matching the encoder this replaces.
+// ask for it; a non-streaming body drops it, because upstream rejects
+// stream_options unless stream is true. HTML characters stay literal and
+// top-level keys are sorted, matching the encoder this replaces.
 func EncodeRequestBody(raw map[string]jsonkit.RawMessage, messages []OpenAIMessage, tools []jsonkit.RawMessage, stream bool) ([]byte, error) {
 	body := make(map[string]jsonkit.RawMessage, len(raw)+3)
 	for key, value := range raw {
@@ -33,11 +34,14 @@ func EncodeRequestBody(raw map[string]jsonkit.RawMessage, messages []OpenAIMessa
 	}
 	if stream {
 		body["stream"] = jsonkit.RawMessage("true")
+		if _, ok := body["stream_options"]; !ok {
+			body["stream_options"] = jsonkit.RawMessage(`{"include_usage":true}`)
+		}
 	} else {
 		body["stream"] = jsonkit.RawMessage("false")
-	}
-	if _, ok := body["stream_options"]; !ok && stream {
-		body["stream_options"] = jsonkit.RawMessage(`{"include_usage":true}`)
+		// Upstream rejects stream_options unless stream is true; the client's
+		// copy must not leak into a non-streaming continuation request.
+		delete(body, "stream_options")
 	}
 	return jsonkit.MarshalNoEscapeHTML(body)
 }
