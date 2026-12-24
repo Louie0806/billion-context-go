@@ -10,7 +10,7 @@ import (
 // tokenCacheVersion is part of every cache key. Bump it whenever the token
 // counting rules change so stale entries from an older build can never be
 // observed by a newer one.
-const tokenCacheVersion byte = 1
+const tokenCacheVersion byte = 2
 
 const (
 	// tokenCacheMaxEntries bounds the in-memory L1 cache. Entries are small

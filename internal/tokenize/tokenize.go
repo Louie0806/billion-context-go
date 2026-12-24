@@ -1,9 +1,8 @@
-// Package tokenize provides the kernel's default token estimator. It is the
-// fallback used whenever a host does not supply its own token counter, and it
-// matches the kernel's tokenize.ts exactly: each CJK code point (CJK Unified
-// Ideographs, Hiragana/Katakana, Hangul syllables) costs one token and every
-// other four UTF-16 code units cost one token. It has no I/O and no
-// third-party dependencies (the kernel's optional BPE tokenizer is not ported).
+// Package tokenize provides the default token estimator. It keeps the cheap
+// single-pass shape of the kernel's tokenize.ts (each CJK code point costs one
+// token; other text is estimated from its UTF-16 length) with the non-CJK
+// ratio fitted to DeepSeek usage (~2.8 UTF-16 units per token instead of 4).
+// It has no I/O and no third-party dependencies.
 package tokenize
 
 import (
@@ -19,13 +18,21 @@ type TokenCountFunc func(text string) int
 // TokenizerVersion identifies the token estimator below. Persisted token
 // counts carry it so a future estimator change cannot be mistaken for the
 // current one.
-const TokenizerVersion = 1
+const TokenizerVersion = 2
 
-// DefaultCountTokens estimates tokens for text the way the kernel's
-// defaultCountTokens does: zero for empty text, one token per CJK code point,
-// and ceil(nonCJK/4) for everything else. Length is measured in UTF-16 code
-// units, matching JavaScript's String.length (astral code points count as
-// two), not in runes or bytes.
+// nonCJKTokens converts non-CJK UTF-16 code units to tokens using the fitted
+// ratio 2.8 units/token: ceil(units * 5 / 14).
+func nonCJKTokens(units int) int {
+	if units <= 0 {
+		return 0
+	}
+	return (units*5 + 13) / 14
+}
+
+// DefaultCountTokens estimates text tokens: zero for empty text, one token per
+// CJK code point, and ceil(nonCJK/2.8) for everything else. Length is measured
+// in UTF-16 code units, matching JavaScript's String.length (astral code
+// points count as two), not in runes or bytes.
 func DefaultCountTokens(text string) int {
 	if text == "" {
 		return 0
@@ -43,7 +50,7 @@ func asciiTokenCount(text string) (int, bool) {
 	if !allASCII(text) {
 		return 0, false
 	}
-	return (len(text) + 3) / 4, true
+	return nonCJKTokens(len(text)), true
 }
 
 // allASCII scans eight bytes per iteration: OR-ing the lanes and testing the
@@ -71,7 +78,7 @@ func allASCII(text string) bool {
 }
 
 // countTokensSlow implements the general case: one token per CJK code point
-// plus ceil(nonCJK UTF-16 units / 4).
+// plus ceil(nonCJK UTF-16 units / 2.8).
 func countTokensSlow(text string) int {
 	cjk := 0
 	units := 0
@@ -85,7 +92,7 @@ func countTokensSlow(text string) int {
 			cjk++
 		}
 	}
-	return cjk + (units-cjk+3)/4
+	return cjk + nonCJKTokens(units-cjk)
 }
 
 // Estimate is the default estimator, spelled the way callers of the Go
@@ -94,8 +101,8 @@ func Estimate(text string) int {
 	return DefaultCountTokens(text)
 }
 
-// EstimateTokensFast is the kernel's cheapest estimate: ceil(UTF-16 length/4)
-// with no CJK special case. It is not the compression pipeline's default.
+// EstimateTokensFast is the cheapest estimate: ceil(UTF-16 length/2.8) with no
+// CJK special case. It is not the compression pipeline's default.
 func EstimateTokensFast(text string) int {
 	if text == "" {
 		return 0
@@ -103,7 +110,7 @@ func EstimateTokensFast(text string) int {
 	if tokens, ok := asciiTokenCount(text); ok {
 		return tokens
 	}
-	return (utf16Length(text) + 3) / 4
+	return nonCJKTokens(utf16Length(text))
 }
 
 // ThinkingTokenValue normalizes a host-projected reasoning token count. The
